@@ -1,0 +1,443 @@
+// =========================================
+// 1. Constants & Seed Data
+// =========================================
+const STORAGE_KEY = 'ecocycle_ewaste_shipments_v1';
+
+const RECYCLING_STAGES = [
+  {
+    title: 'Pickup Scheduled',
+    desc: 'Request verified & assigned to fleet',
+    icon: 'fa-calendar-check'
+  },
+  {
+    title: 'Collected in Transit',
+    desc: 'Picked up via GPS-tracked EV van',
+    icon: 'fa-truck-fast'
+  },
+  {
+    title: 'Facility Intake & Audit',
+    desc: 'Weighed, barcoded & data wiped',
+    icon: 'fa-barcode'
+  },
+  {
+    title: 'Dismantling & Sorting',
+    desc: 'Hazardous cells & metals separated',
+    icon: 'fa-microchip'
+  },
+  {
+    title: 'Certified Recycled',
+    desc: '100% zero-landfill material recovery',
+    icon: 'fa-award'
+  }
+];
+
+const SEED_SHIPMENTS = [
+  {
+    id: 'EW-2026-1042',
+    name: 'Rohan Kulkarni',
+    email: 'rohan.k@example.com',
+    phone: '+91 98201 44120',
+    address: 'Sector 17, Vashi, Navi Mumbai',
+    category: 'Laptops & Computers',
+    condition: 'Damaged / Faulty',
+    weight: 4.5,
+    quantity: 2,
+    pickupDate: '2026-12-05',
+    timeSlot: 'Morning (09:00 AM - 12:00 PM)',
+    points: 68,
+    co2: 6.5,
+    stageIndex: 4,
+    logs: [
+      { time: '2026-12-05 09:15 AM', event: 'Pickup request registered online' },
+      { time: '2026-12-05 11:10 AM', event: 'Collected from Vashi hub by EV-04' },
+      { time: '2026-12-06 02:30 PM', event: 'NIST 800-88 SSD data wipe completed' },
+      { time: '2026-12-07 04:00 PM', event: 'Motherboard & lithium cells sorted' },
+      { time: '2026-12-08 08:30 AM', event: 'Certified Recycled — Certificate issued' }
+    ]
+  },
+  {
+    id: 'EW-2026-3891',
+    name: 'Ananya Deshmukh',
+    email: 'ananya.d@example.com',
+    phone: '+91 99304 77812',
+    address: 'Palm Beach Road, Nerul, Navi Mumbai',
+    category: 'Smartphones & Tablets',
+    condition: 'Dead / Scrap',
+    weight: 1.5,
+    quantity: 4,
+    pickupDate: '2026-12-07',
+    timeSlot: 'Afternoon (12:00 PM - 04:00 PM)',
+    points: 30,
+    co2: 2.2,
+    stageIndex: 2,
+    logs: [
+      { time: '2026-12-07 10:05 AM', event: 'Pickup request registered online' },
+      { time: '2026-12-07 02:45 PM', event: 'Collected in transit to Taloja MRF' },
+      { time: '2026-12-08 08:15 AM', event: 'Arrived at Facility Intake & weighed (1.5 kg)' }
+    ]
+  },
+  {
+    id: 'EW-2026-7720',
+    name: 'Vikram Mehta',
+    email: 'v.mehta@example.com',
+    phone: '+91 98192 33019',
+    address: 'Kharghar Sector 12, Navi Mumbai',
+    category: 'Large Home Appliances',
+    condition: 'Damaged / Faulty',
+    weight: 18.0,
+    quantity: 1,
+    pickupDate: '2026-12-09',
+    timeSlot: 'Evening (04:00 PM - 07:00 PM)',
+    points: 144,
+    co2: 25.9,
+    stageIndex: 0,
+    logs: [
+      { time: '2026-12-08 08:40 AM', event: 'Pickup scheduled for 2026-12-09' }
+    ]
+  }
+];
+
+// =========================================
+// 2. State Management
+// =========================================
+let shipments = loadShipments();
+let activeTrackingId = null;
+
+function loadShipments() {
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved) {
+    try {
+      return JSON.parse(saved);
+    } catch (e) {
+      console.error('Failed to parse saved shipments', e);
+    }
+  }
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(SEED_SHIPMENTS));
+  return [...SEED_SHIPMENTS];
+}
+
+function saveShipments() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(shipments));
+  updateImpactMetrics();
+  renderLedgerTable();
+}
+
+// =========================================
+// 3. DOM Initialization & Event Listeners
+// =========================================
+document.addEventListener('DOMContentLoaded', () => {
+  // Set minimum pickup date to today
+  const dateInput = document.getElementById('pickupDate');
+  const today = new Date().toISOString().split('T')[0];
+  dateInput.min = today;
+  dateInput.value = today;
+
+  // Initial renders
+  updateEstimator();
+  updateImpactMetrics();
+  renderLedgerTable();
+
+  // Mobile Menu Toggle
+  document.getElementById('mobileMenuBtn').addEventListener('click', () => {
+    document.getElementById('navLinks').classList.toggle('open');
+  });
+
+  // Live Estimator listeners
+  document.getElementById('category').addEventListener('change', updateEstimator);
+  document.getElementById('weight').addEventListener('input', updateEstimator);
+
+  // Registration Form Submission
+  document.getElementById('pickupForm').addEventListener('submit', handlePickupSubmit);
+
+  // Copy Tracking ID
+  document.getElementById('copyIdBtn').addEventListener('click', () => {
+    const idText = document.getElementById('generatedId').textContent;
+    navigator.clipboard.writeText(idText);
+    showToast(`Copied ${idText} to clipboard!`);
+  });
+
+  // Track Newly Generated ID button
+  document.getElementById('trackNewIdBtn').addEventListener('click', () => {
+    const idText = document.getElementById('generatedId').textContent;
+    document.getElementById('trackInput').value = idText;
+    trackShipmentById(idText);
+    document.getElementById('track').scrollIntoView({ behavior: 'smooth' });
+  });
+
+  // Tracker Search Form
+  document.getElementById('trackSearchForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const id = document.getElementById('trackInput').value.trim().toUpperCase();
+    trackShipmentById(id);
+  });
+
+  // Sample ID Chips
+  document.querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const id = chip.dataset.id;
+      document.getElementById('trackInput').value = id;
+      trackShipmentById(id);
+    });
+  });
+
+  // Advance Stage Simulation Button
+  document.getElementById('advanceStageBtn').addEventListener('click', advanceShipmentStage);
+
+  // Certificate Modal Button
+  document.getElementById('certificateBtn').addEventListener('click', openCertificateModal);
+  document.getElementById('closeCertModal').addEventListener('click', () => {
+    document.getElementById('certificateModal').classList.add('hidden');
+  });
+
+  // Quick Track Modal Controls
+  document.getElementById('openQuickTrackBtn').addEventListener('click', () => {
+    document.getElementById('quickTrackModal').classList.remove('hidden');
+  });
+  document.getElementById('closeQuickModal').addEventListener('click', () => {
+    document.getElementById('quickTrackModal').classList.add('hidden');
+  });
+  document.getElementById('modalTrackForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const id = document.getElementById('modalTrackInput').value.trim().toUpperCase();
+    document.getElementById('quickTrackModal').classList.add('hidden');
+    document.getElementById('trackInput').value = id;
+    trackShipmentById(id);
+    document.getElementById('track').scrollIntoView({ behavior: 'smooth' });
+  });
+
+  // Reset Demo Data
+  document.getElementById('resetDemoBtn').addEventListener('click', () => {
+    shipments = [...SEED_SHIPMENTS];
+    saveShipments();
+    document.getElementById('trackerResult').classList.add('hidden');
+    showToast('Demo data restored to default state.');
+  });
+});
+
+// =========================================
+// 4. Core Business Logic Functions
+// =========================================
+function updateEstimator() {
+  const categorySelect = document.getElementById('category');
+  const rate = Number(categorySelect.options[categorySelect.selectedIndex].dataset.rate || 10);
+  const weight = Math.max(0, Number(document.getElementById('weight').value) || 0);
+
+  const points = Math.round(weight * rate);
+  const co2 = (weight * 1.44).toFixed(1);
+
+  document.getElementById('estPoints').textContent = `${points} Points`;
+  document.getElementById('estCo2').textContent = `${co2} kg CO₂e`;
+}
+
+function updateImpactMetrics() {
+  const totalWeight = shipments.reduce((sum, item) => sum + Number(item.weight), 0);
+  const totalCo2 = shipments.reduce((sum, item) => sum + Number(item.co2), 0);
+  const totalPoints = shipments.reduce((sum, item) => sum + Number(item.points), 0);
+
+  document.getElementById('statWeight').textContent = `${totalWeight.toFixed(1)} kg`;
+  document.getElementById('statCo2').textContent = `${totalCo2.toFixed(1)} kg`;
+  document.getElementById('statPickups').textContent = shipments.length;
+  document.getElementById('statPoints').textContent = `${totalPoints} pts`;
+}
+
+function generateTrackingId() {
+  const randomDigits = Math.floor(1000 + Math.random() * 9000);
+  return `EW-2026-${randomDigits}`;
+}
+
+function handlePickupSubmit(e) {
+  e.preventDefault();
+
+  const categorySelect = document.getElementById('category');
+  const rate = Number(categorySelect.options[categorySelect.selectedIndex].dataset.rate || 10);
+  const weight = Number(document.getElementById('weight').value);
+  const points = Math.round(weight * rate);
+  const co2 = Number((weight * 1.44).toFixed(1));
+  const nowStr = new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+  const newShipment = {
+    id: generateTrackingId(),
+    name: document.getElementById('fullName').value.trim(),
+    email: document.getElementById('email').value.trim(),
+    phone: document.getElementById('phone').value.trim(),
+    address: document.getElementById('address').value.trim(),
+    category: categorySelect.value,
+    condition: document.getElementById('condition').value,
+    weight,
+    quantity: Number(document.getElementById('quantity').value),
+    pickupDate: document.getElementById('pickupDate').value,
+    timeSlot: document.getElementById('timeSlot').value,
+    points,
+    co2,
+    stageIndex: 0,
+    logs: [
+      { time: nowStr, event: `Pickup registered for ${document.getElementById('pickupDate').value}` }
+    ]
+  };
+
+  shipments.unshift(newShipment);
+  saveShipments();
+  renderReceipt(newShipment);
+  showToast(`Pickup scheduled! Tracking ID: ${newShipment.id}`);
+}
+
+function renderReceipt(shipment) {
+  document.getElementById('receiptPlaceholder').classList.add('hidden');
+  document.getElementById('receiptActive').classList.remove('hidden');
+  document.getElementById('generatedId').textContent = shipment.id;
+
+  const list = document.getElementById('receiptDetailsList');
+  list.innerHTML = `
+    <li><span>Customer</span><strong>${shipment.name}</strong></li>
+    <li><span>Category</span><strong>${shipment.category}</strong></li>
+    <li><span>Weight / Qty</span><strong>${shipment.weight} kg (${shipment.quantity} items)</strong></li>
+    <li><span>Pickup Date</span><strong>${shipment.pickupDate}</strong></li>
+    <li><span>Green Reward</span><strong>+${shipment.points} pts</strong></li>
+  `;
+}
+
+function trackShipmentById(id) {
+  const shipment = shipments.find((item) => item.id.toUpperCase() === id.toUpperCase());
+  const resultBox = document.getElementById('trackerResult');
+
+  if (!shipment) {
+    resultBox.classList.add('hidden');
+    showToast(`No shipment found with ID "${id}". Check the ID and try again.`);
+    return;
+  }
+
+  activeTrackingId = shipment.id;
+  resultBox.classList.remove('hidden');
+
+  const currentStage = RECYCLING_STAGES[shipment.stageIndex];
+  document.getElementById('trackStatusBadge').textContent = currentStage.title;
+  document.getElementById('trackTitle').textContent = `${shipment.id} — ${shipment.category}`;
+  document.getElementById('trackMeta').textContent =
+    `Customer: ${shipment.name} • Weight: ${shipment.weight} kg • Scheduled: ${shipment.pickupDate} (${shipment.timeSlot})`;
+
+  // Toggle Stage Simulation & Certificate buttons
+  const advanceBtn = document.getElementById('advanceStageBtn');
+  const certBtn = document.getElementById('certificateBtn');
+  if (shipment.stageIndex >= RECYCLING_STAGES.length - 1) {
+    advanceBtn.disabled = true;
+    advanceBtn.textContent = 'Completed';
+    certBtn.classList.remove('hidden');
+  } else {
+    advanceBtn.disabled = false;
+    advanceBtn.innerHTML = '<i class="fa-solid fa-forward-step"></i> Simulate Next Stage';
+    certBtn.classList.add('hidden');
+  }
+
+  // Render 5-Stage Stepper
+  const stepper = document.getElementById('stepperContainer');
+  stepper.innerHTML = RECYCLING_STAGES.map((stage, idx) => {
+    let stateClass = '';
+    if (idx < shipment.stageIndex) stateClass = 'completed';
+    if (idx === shipment.stageIndex) stateClass = 'active';
+
+    return `
+      <div class="step ${stateClass}">
+        <div class="step-icon"><i class="fa-solid ${stage.icon}"></i></div>
+        <h5>${idx + 1}. ${stage.title}</h5>
+        <p>${stage.desc}</p>
+      </div>
+    `;
+  }).join('');
+
+  // Render Audit Log
+  const logList = document.getElementById('auditLogList');
+  logList.innerHTML = shipment.logs
+    .slice()
+    .reverse()
+    .map(
+      (log) => `
+      <li>
+        <span>${log.event}</span>
+        <strong>${log.time}</strong>
+      </li>
+    `
+    )
+    .join('');
+}
+
+function advanceShipmentStage() {
+  if (!activeTrackingId) return;
+  const shipment = shipments.find((item) => item.id === activeTrackingId);
+  if (!shipment || shipment.stageIndex >= RECYCLING_STAGES.length - 1) return;
+
+  shipment.stageIndex += 1;
+  const stage = RECYCLING_STAGES[shipment.stageIndex];
+  const nowStr = new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+
+  shipment.logs.push({
+    time: nowStr,
+    event: `Status updated to "${stage.title}" — ${stage.desc}`
+  });
+
+  saveShipments();
+  trackShipmentById(shipment.id);
+  showToast(`Shipment ${shipment.id} moved to: ${stage.title}`);
+}
+
+function renderLedgerTable() {
+  const tbody = document.getElementById('ledgerTableBody');
+  tbody.innerHTML = shipments
+    .map((item) => {
+      const stageName = RECYCLING_STAGES[item.stageIndex].title;
+      return `
+        <tr>
+          <td><strong>${item.id}</strong></td>
+          <td>${item.name}</td>
+          <td>${item.category}</td>
+          <td>${item.weight} kg</td>
+          <td>${item.pickupDate}</td>
+          <td><span class="status-pill">${stageName}</span></td>
+          <td>
+            <button type="button" class="btn btn-outline btn-sm" onclick="inspectFromTable('${item.id}')">
+              Inspect
+            </button>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+}
+
+// Exposed globally for inline table button click
+window.inspectFromTable = function (id) {
+  document.getElementById('trackInput').value = id;
+  trackShipmentById(id);
+  document.getElementById('track').scrollIntoView({ behavior: 'smooth' });
+};
+
+function openCertificateModal() {
+  const shipment = shipments.find((item) => item.id === activeTrackingId);
+  if (!shipment) return;
+
+  document.getElementById('certificateContent').innerHTML = `
+    <p style="font-size: 0.85rem; color: #047857; font-weight: 700; letter-spacing: 0.08em;">
+      ECOCYCLE CERTIFIED RECOVERY AUTHORITY
+    </p>
+    <h2 style="margin: 0.5rem 0; color: #0f172a;">Certificate of Responsible Recycling</h2>
+    <p style="margin-bottom: 1rem; color: #475569;">This certifies that electronic waste registered under</p>
+    <div style="font-family: monospace; font-size: 1.3rem; font-weight: 800; margin-bottom: 1rem;">
+      ${shipment.id}
+    </div>
+    <p>Submitted by <strong>${shipment.name}</strong> (${shipment.weight} kg of ${shipment.category})</p>
+    <p style="margin-top: 0.5rem;">
+      has been processed with <strong>100% zero-landfill compliance</strong>, preventing
+      <strong>${shipment.co2} kg CO₂e</strong> emissions and earning <strong>${shipment.points} Green Points</strong>.
+    </p>
+  `;
+  document.getElementById('certificateModal').classList.remove('hidden');
+}
+
+function showToast(message) {
+  const toast = document.getElementById('toast');
+  toast.textContent = message;
+  toast.classList.remove('hidden');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => {
+    toast.classList.add('hidden');
+  }, 3200);
+}
